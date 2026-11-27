@@ -48,6 +48,7 @@ from dimos.msgs.geometry_msgs.PoseStamped import PoseStamped
 from dimos.msgs.sensor_msgs.JointState import JointState
 from dimos.msgs.std_msgs.Float32 import Float32
 from dimos.teleop.handheld.guard import FloorReachGuard, tool_shape
+from dimos.teleop.handheld.routine import Routine, load_recording, make_routine
 from dimos.teleop.handheld.shaping import Follower, Sender, Touch, table_mapping
 from dimos.utils.logging_config import setup_logger
 from dimos.utils.transform_utils import matrix_to_pose, pose_to_matrix
@@ -158,6 +159,8 @@ class HandheldTeleopModule(Module):
         self._touch = Touch()
         self._mapping = np.eye(4)  # room frame to base frame, fixed by the touch
         self._sender: Sender | None = None
+        self._routine: Routine | None = None  # set while replaying
+        self._routine_start: float | None = None  # when it started, after the move to it
         self._received = 0
         self._bad = 0  # datagrams skipped, not tracker messages
         self._sent = 0
@@ -210,7 +213,7 @@ class HandheldTeleopModule(Module):
             if self._joints is None:
                 return "Not following: no joint state from the arm yet."
             self._following, self._touch = True, Touch()
-            self._sender = None
+            self._routine, self._sender = None, None
         return (
             "Waiting for the touch: put the gripper's tip on your table, held like a pen "
             "(fingers 40 deg or more below level), close the jaws and hold half a second."
@@ -218,10 +221,37 @@ class HandheldTeleopModule(Module):
 
     @skill
     def stop_handheld_following(self) -> str:
-        """Stop following the handheld gripper; the arm holds where it is."""
+        """Stop following the handheld gripper, or replaying; the arm holds where it is."""
         with self._lock:
-            self._following = False
+            self._following, self._routine = False, None
         return "Stopped; the arm holds where it is."
+
+    @skill
+    def replay_routine(self, recording: str, last_s: float = 0.0, speed: float = 1.0) -> str:
+        """Replay a routine recorded while following: the arm's fingertips and jaw do
+        again what they did, at the same places. Time in which nothing moved is
+        skipped. The arm first moves from where it is to the routine's first pose (at
+        15 cm/s and 45 deg/s). Stops following; stop_handheld_following stops it.
+
+        Args:
+            recording: the memory.db of a ``dimos run --record sqlite`` while following.
+            last_s: replay only the last this-many seconds of movement; 0 for all.
+            speed: 1 at the recorded pace, 0.5 half as fast.
+        """
+        poses, jaws = load_recording(recording)
+        if not poses or not jaws:
+            return "Not replaying: the recording has no targets or no jaw openings."
+        routine = make_routine(poses, jaws, last_s, speed)
+        now = time.monotonic()
+        with self._lock:
+            if self._joints is None:
+                return "Not replaying: no joint state from the arm yet."
+            assert self._guard is not None
+            arm = self._arm_pose(self._joints)
+            follower = Follower(arm, self._guard, self.config.glide_hz, now)
+            self._following, self._sender = False, Sender(follower, now)
+            self._routine, self._routine_start = routine, None
+        return f"Moving to the routine's first pose, then replaying {routine.duration:.1f} s."
 
     @rpc
     def get_status(self) -> dict[str, Any]:
@@ -232,6 +262,7 @@ class HandheldTeleopModule(Module):
                 "following": self._following,
                 "waiting_for_touch": self._following and self._sender is None,
                 "engaged": self._sender is not None,
+                "replaying": self._routine is not None,
                 "received": self._received,
                 "bad": self._bad,
                 "sent": self._sent,
@@ -261,7 +292,9 @@ class HandheldTeleopModule(Module):
             with self._lock:
                 self._bad += bad
                 opening = self._on_message(msg, now) if msg is not None else None
-                if not self._following:
+                if self._routine is not None:
+                    opening = self._play(now)
+                elif not self._following:
                     self._sender = None
                 pose = self._pose_to_send(now) if self._sender is not None else None
             # Without poses, cartesian_ik lets go after its timeout and the arm holds.
@@ -296,6 +329,24 @@ class HandheldTeleopModule(Module):
         if pose is None or msg["gap"] is None:
             return None
         return float(np.clip(msg["gap"] / self.config.gripper_stroke_m, 0.0, 1.0))
+
+    def _play(self, now: float) -> float:
+        """Give the follower the routine's pose due now; returns the jaw opening due.
+
+        Its first pose until the follower has caught up with it, then the routine
+        from there; done once the last pose has gone out (the sender falls silent).
+        Caller holds the lock.
+        """
+        assert self._routine is not None and self._sender is not None
+        follower = self._sender.follower
+        if self._routine_start is None and not follower.catching_up:
+            self._routine_start = now
+        t = 0.0 if self._routine_start is None else now - self._routine_start
+        pose, opening = self._routine.at(t)
+        follower.on_pose(pose, False, now)
+        if t > self._routine.duration and self._sender.silent:
+            self._routine = None
+        return opening
 
     def _arm_pose(self, joints: JointState) -> Matrix:
         """The arm's target frame, from its measured joints."""

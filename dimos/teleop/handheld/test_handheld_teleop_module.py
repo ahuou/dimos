@@ -14,6 +14,7 @@
 
 from collections.abc import Callable, Iterator
 import json
+from pathlib import Path
 import socket
 import time
 from typing import Any
@@ -22,12 +23,15 @@ import numpy as np
 import pytest
 from pytest_mock import MockerFixture
 
+from dimos.memory.store.sqlite import SqliteStore
 from dimos.msgs.geometry_msgs.Pose import Pose
+from dimos.msgs.geometry_msgs.PoseStamped import PoseStamped
 from dimos.msgs.sensor_msgs.JointState import JointState
+from dimos.msgs.std_msgs.Float32 import Float32
 from dimos.teleop.handheld.blueprints import teleop_handheld_piper
 from dimos.teleop.handheld.handheld_teleop_module import HandheldTeleopModule
 from dimos.teleop.handheld.playback import datagram
-from dimos.utils.transform_utils import pose_to_matrix
+from dimos.utils.transform_utils import matrix_to_pose, pose_to_matrix
 
 _NAMES = [f"arm/joint{i}" for i in range(1, 7)]
 _REST = [-0.0576, -0.0349, 0.0279, -0.0593, 0.4782, 0.0768]  # the real arm folded
@@ -154,3 +158,42 @@ def test_stopping_ends_the_poses(module: HandheldTeleopModule) -> None:
 
     assert module.cartesian_command.publish.call_count == count  # type: ignore[attr-defined]
 
+
+def test_replay_moves_to_the_first_pose_then_plays_the_routine(
+    module: HandheldTeleopModule, tmp_path: Path
+) -> None:
+    arm = module._arm_pose(module._joints)  # type: ignore[arg-type]
+    # A 0.4 s routine starting 3 cm beside the arm (a 0.2 s move to its first pose),
+    # in 5 mm steps: wider than the follower's step hold, so the last pose is reached.
+    store = SqliteStore(path=str(tmp_path / "memory.db"))
+    store.start()
+    for i in range(21):
+        pose = arm.copy()
+        pose[1, 3] += 0.03 + 0.005 * i
+        store.stream("cartesian_command", PoseStamped).append(
+            PoseStamped(matrix_to_pose(pose)), ts=100.0 + 0.02 * i
+        )
+    store.stream("gripper_command", Float32).append(Float32(0.25), ts=100.0)
+    store.stop()
+
+    module.replay_routine(str(tmp_path / "memory.db"))
+
+    assert module.get_status()["replaying"]
+    assert _wait_until(lambda: not module.get_status()["replaying"])
+    sent = module.cartesian_command.publish.call_args.args[0]  # type: ignore[attr-defined]
+    assert sent.position.y == pytest.approx(arm[1, 3] + 0.13, abs=1e-5)
+    assert module.gripper_command.publish.call_args.args[0].data == 0.25  # type: ignore[attr-defined]
+
+
+def test_replay_refuses_a_recording_without_targets(
+    module: HandheldTeleopModule, tmp_path: Path
+) -> None:
+    store = SqliteStore(path=str(tmp_path / "memory.db"))
+    store.start()
+    store.stream("gripper_command", Float32).append(Float32(0.25), ts=100.0)
+    store.stop()
+
+    reply = module.replay_routine(str(tmp_path / "memory.db"))
+
+    assert reply.startswith("Not replaying:")
+    assert module.get_status()["replaying"] is False

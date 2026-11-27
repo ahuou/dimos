@@ -280,6 +280,11 @@ class Follower:
             self._target = pose
             self._drift = 0
 
+    @property
+    def catching_up(self) -> bool:
+        """From the start, and after a pause, until the gap to the poses is closed."""
+        return self.paused or self._gap is not None
+
     def output(self, now: float) -> Matrix:
         """The pose to send now. Call it at least every 50 ms while following."""
         self._check_pause(now)

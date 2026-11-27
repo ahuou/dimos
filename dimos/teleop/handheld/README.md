@@ -141,6 +141,36 @@ handheld.stop_handheld_following()
 Then point the tracker at the port and do the touch; `get_status()` says
 `waiting_for_touch` until then.
 
+## Record and replay a routine
+
+Recording is dimos's own `--record`: it writes the module's targets
+(`cartesian_command`, already in the arm's base frame) and jaw openings
+(`gripper_command`) to `recordings/<run-id>/memory.db` for the whole run (the run id
+is in `dimos status`). Only targets sent while following are in it.
+
+```sh skip
+dimos --viewer none --simulation --record sqlite --record-topics cartesian_command,gripper_command \
+  run teleop-handheld-piper --mujocosimmodule.headless true
+```
+
+Replaying takes that file, in the same run or any later one:
+
+```python skip
+handheld.replay_routine("recordings/<run-id>/memory.db")             # all of it
+handheld.replay_routine("recordings/<run-id>/memory.db", last_s=20)  # its last 20 s of movement
+handheld.replay_routine("recordings/<run-id>/memory.db", speed=0.5)  # half as fast
+handheld.stop_handheld_following()  # stops a replay too; the arm holds
+```
+
+- Time in which nothing moved does not count, for `last_s` and in the replay: a
+  stretch with no target sent (the module goes silent on an unchanged target) and
+  the jaw within 5 % of its stroke is cut down to 0.1 s (`routine.py`).
+- The replay stops following. The arm first moves from where it is to the routine's
+  first pose, as after a touch (the gap closes at 15 cm/s and 45 deg/s); the routine
+  starts once it is there.
+- Each recorded target goes through the same follower as live poses: the floor and
+  reach guard, the jump filter, the step hold and the glide.
+
 ## Limits seen in simulation
 
 - Near the folded pose the Piper's elbow (joint 3) is on its stop at 0, so a target
@@ -159,6 +189,9 @@ Then point the tracker at the port and do the touch; `get_status()` says
 - The playback's datagrams make the touch: `test_playback.py`.
 - The real arm's driver starts and stops it folded, the mock arm starts folded:
   `test_blueprints.py`.
+- The routine cut and timing, and a replay through the module: `test_routine.py`,
+  `test_handheld_teleop_module.py`.
 - In MuJoCo: the playback above.
 
-On a real AgileX Piper, following was run after a run in simulation.
+On a real AgileX Piper, following and the replay of a recorded routine were both run,
+each after a run in simulation.

@@ -92,6 +92,7 @@ teleop/
 │   ├── shaping.py               # Target shaping in the tool's space
 │   ├── guard.py                 # Floor and reach guard
 │   ├── playback.py              # Plays a generated session to the module, touch first
+│   ├── routine.py               # A routine recorded with --record, ready to replay
 │   ├── README.md                # Touch, message format, running it
 │   └── blueprints.py            # teleop-handheld-piper
 ├── phone/
