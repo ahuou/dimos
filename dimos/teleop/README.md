@@ -36,6 +36,10 @@ grip to engage arm control; release it to disengage. Bimanual control requires
 both grips held, and releasing either grip disengages both arms. The
 index-finger trigger controls gripper opening while that hand's grip is held.
 
+### HandheldTeleopModule
+Publishes a tracked handheld gripper's pose and jaw opening to `CartesianIKTask`, from a
+camera tracker's UDP messages. See [handheld/README.md](handheld/README.md).
+
 ### TwistTeleopModule
 Outputs TwistStamped (linear + angular velocity) instead of PoseStamped.
 
@@ -83,6 +87,13 @@ teleop/
 │   ├── robot_type.py            # RobotType: broker config → operator view auto-select
 │   ├── README.md                # Broker session / aiortc + Cloudflare WebRTC internals
 │   └── blueprints/              # cloudflare.py (Go2 transport + multicam, xArm6/7)
+├── handheld/
+│   ├── handheld_teleop_module.py # HandheldTeleopModule: tracker UDP → CartesianIKTask
+│   ├── shaping.py               # Target shaping in the tool's space
+│   ├── guard.py                 # Floor and reach guard
+│   ├── playback.py              # Plays a generated session to the module, touch first
+│   ├── README.md                # Touch, message format, running it
+│   └── blueprints.py            # teleop-handheld-piper
 ├── phone/
 │   ├── phone_teleop_module.py   # Base Phone teleop module
 │   ├── phone_extensions.py      # SimplePhoneTeleop
