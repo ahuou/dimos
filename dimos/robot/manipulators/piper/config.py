@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from dimos.manipulation.planning.groups.models import PlanningGroupDefinition
@@ -86,6 +87,42 @@ def piper_model(gripper: bool = False, *, robot: str | None = None) -> RobotMode
 
 
 PIPER_SIM_PATH = LfsPath("piper/scene.xml")
+# PIPER_SIM_PATH without its table, fruit and cup: the arm on a bare floor.
+_FLOOR_SCENE_XML = """\
+<mujoco model="piper_floor_scene">
+  <include file="piper.xml"/>
+  <statistic center="0.2 0 0.2" extent="0.5"/>
+  <visual>
+    <headlight diffuse="0.7 0.7 0.7" ambient="0.4 0.4 0.4" specular="0 0 0"/>
+    <rgba haze="0.15 0.25 0.35 1"/>
+    <global azimuth="120" elevation="-20"/>
+  </visual>
+  <asset>
+    <texture type="skybox" builtin="gradient" rgb1="0.3 0.5 0.7" rgb2="0 0 0" width="512" height="3072"/>
+    <texture type="2d" name="groundplane" builtin="checker" mark="edge" rgb1="0.85 0.85 0.85"
+      rgb2="0.75 0.75 0.75" markrgb="0.9 0.9 0.9" width="300" height="300"/>
+    <material name="groundplane" texture="groundplane" texuniform="true" texrepeat="5 5" reflectance="0"/>
+  </asset>
+  <worldbody>
+    <light pos="0 0 1.5" dir="0 0 -1" directional="true"/>
+    <geom name="floor" size="0 0 0.05" type="plane" material="groundplane"/>
+  </worldbody>
+</mujoco>
+"""
+
+
+def piper_floor_scene_path() -> Path:
+    """The Piper on a bare floor, for when the space in front of the arm must be free
+    (teleop). The scene is written next to PIPER_SIM_PATH, whose model and meshes it
+    includes; its path also names the simulator's shared memory, so it stays put."""
+    path = Path(PIPER_SIM_PATH).parent / "floor_scene.xml"
+    if not path.exists() or path.read_text() != _FLOOR_SCENE_XML:
+        partial = path.with_name(f"{path.name}.{os.getpid()}")
+        partial.write_text(_FLOOR_SCENE_XML)
+        partial.replace(path)  # whole or not at all, for a reader at the same time
+    return path
+
+
 PIPER_HOME_JOINTS = [
     0.793,
     1.568186214614724,
@@ -94,6 +131,10 @@ PIPER_HOME_JOINTS = [
     0.9771515619106422,
     -0.13286819850920156,
 ]
+
+# The Piper folded flat as it rests on its stops, in rad: joints 2 and 3 a hair
+# (0.3 deg) inside their limits, the wrist bent 20 deg as it lies.
+PIPER_FOLDED_JOINTS = [0.0, 0.005236, -0.005236, 0.0, 0.349066, 0.0]
 
 
 def make_piper_model_config(

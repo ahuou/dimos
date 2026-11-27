@@ -16,6 +16,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 from dimos.control.connection.connection_module import ConnectionConfig
 from dimos.control.connection.mock_joint_connection import MockJointConnection
 from dimos.control.contract.keys import Interface
@@ -27,7 +29,12 @@ from dimos.core.global_config import global_config
 from dimos.core.module import ModuleBase
 from dimos.core.stream import In, Out
 from dimos.msgs.sensor_msgs.JointState import JointState
-from dimos.robot.manipulators.piper.config import PIPER_DOF, PIPER_SIM_PATH, piper_model
+from dimos.robot.manipulators.piper.config import (
+    PIPER_DOF,
+    PIPER_SIM_PATH,
+    piper_floor_scene_path,
+    piper_model,
+)
 from dimos.robot.manipulators.piper.connection import PiperConnection
 from dimos.simulation.engines.mujoco_arm_connection import MujocoArmConnection
 
@@ -52,21 +59,34 @@ def piper_declaration() -> ConnectionConfig:
     )
 
 
-def piper_arm(*, simulated: bool) -> MetaBlueprint:
+def piper_arm(
+    *,
+    simulated: bool,
+    home: Sequence[float] | None = None,
+    sim_floor_only: bool = False,
+) -> MetaBlueprint:
     """The Piper named "arm" with its gripper, through ``PiperConnection``, or in
     MuJoCo behind the same ports, joint names and units when ``simulated``.
 
     The CAN port is given at run time (``--piperconnection.can-port can0``). The
     real arm can be swapped at launch for a ``MockJointConnection`` with the same
-    joints: ``--choice arm=mock``.
+    joints: ``--choice arm=mock``. ``home`` (rad) is where the arm starts: the real
+    arm's driver moves there at connect and before it stops (``PiperConfig.home``),
+    the mock (gripper closed) and the simulated one start there; by default the
+    driver's home, the mock's zeros and the scene's keyframe. ``sim_floor_only``
+    simulates it without the table.
     """
     if not simulated:
-        real = PiperConnection.blueprint(gripper=True).remappings(_command_port(PiperConnection))
+        driver = {"home": tuple(home)} if home is not None else {}
+        real = PiperConnection.blueprint(gripper=True, **driver).remappings(
+            _command_port(PiperConnection)
+        )
         declaration = piper_declaration()
         mock = MockJointConnection.blueprint(
             source=declaration.source,
             model=declaration.model,
             joint_commands=declaration.joint_commands,
+            initial_positions=dict(zip(PIPER_JOINTS, [*home, 0.0], strict=True)) if home else {},
         ).remappings(_command_port(MockJointConnection))
         return autoconnect(
             ChoiceAtom(name="arm", default="real", choices={"real": real, "mock": mock})
@@ -74,16 +94,17 @@ def piper_arm(*, simulated: bool) -> MetaBlueprint:
     # mujoco is optional; import it only when a blueprint runs the sim.
     from dimos.simulation.engines.mujoco_sim_module import MujocoSimModule
 
+    scene = str(piper_floor_scene_path() if sim_floor_only else PIPER_SIM_PATH)
     return autoconnect(
         # The scene's gripper joint moves one finger; the model's is the gap between both.
         MujocoArmConnection.blueprint(
             model=piper_model(gripper=True), gripper_joint="gripper", gripper_scale=2.0
         ),
         MujocoSimModule.blueprint(
-            address=str(PIPER_SIM_PATH),
+            address=scene,
             headless=False,
             dof=PIPER_DOF,
-            reset_joint_positions=_SIM_START_JOINTS,
+            reset_joint_positions=list(home if home is not None else _SIM_START_JOINTS),
         ),
     ).remappings(_command_port(MujocoArmConnection))
 

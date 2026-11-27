@@ -14,6 +14,7 @@
 
 from typing import Any, cast, get_type_hints
 
+import mujoco
 import pytest
 
 from dimos.control.connection.connection_module import ConnectionModule
@@ -22,10 +23,12 @@ from dimos.control.contract.limits import limits
 from dimos.control.coordinator import ControlCoordinator, ControlCoordinatorConfig, TaskConfig
 from dimos.core.coordination.blueprint_config.parser import BlueprintConfigParser
 from dimos.core.coordination.blueprints import Blueprint
+from dimos.robot.manipulators.piper.blueprints.basic import piper_arm
 from dimos.robot.manipulators.piper.blueprints.teleop import (
     coordinator_teleop_piper,
     keyboard_teleop_piper,
 )
+from dimos.robot.manipulators.piper.config import PIPER_SIM_PATH, piper_floor_scene_path
 from dimos.robot.manipulators.piper.connection import PiperConnection
 
 
@@ -78,3 +81,20 @@ def test_trajectory_accepts_gripper_and_gripper_has_dedicated_task(
 
     assert "arm/gripper" in trajectory.joint_names
     assert (gripper.name, gripper.joint_names) == ("arm_gripper", ["arm/gripper"])
+
+
+@pytest.mark.self_hosted  # loads the Piper scene's meshes, 7.5 MB of LFS data
+def test_floor_scene_is_the_arm_on_a_bare_floor() -> None:
+    floor = mujoco.MjModel.from_xml_path(str(piper_floor_scene_path()))
+    demo = mujoco.MjModel.from_xml_path(str(PIPER_SIM_PATH))
+
+    bodies = [floor.body(i).name for i in range(floor.nbody)]
+    assert bodies == ["world", "base_link", *[f"link{i}" for i in range(1, 9)]]
+    assert [floor.geom(i).name for i in range(floor.ngeom) if floor.geom(i).name] == ["floor"]
+    assert floor.nu == demo.nu
+    assert floor.opt.timestep == demo.opt.timestep
+    # The floor-only simulation runs it, from next to the arm's model.
+    blueprint = piper_arm(simulated=True, sim_floor_only=True).solidify()
+    (sim,) = [atom for atom in blueprint.blueprints if atom.module.__name__ == "MujocoSimModule"]
+    assert sim.kwargs["address"] == str(piper_floor_scene_path())
+    assert piper_floor_scene_path().parent == PIPER_SIM_PATH.parent
